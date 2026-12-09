@@ -1,0 +1,6 @@
+{
+  "name": "Nexora AI",
+  "description": "Creator-first AI video clipping studio that turns long videos into editable 9:16 Reels, Shorts, and TikToks with smart framing, word-level captions, and transparent moment scoring.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

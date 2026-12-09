@@ -1,0 +1,255 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything unless explicitly permitted below.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidScore(value) {
+      return value is int && value >= 0 && value <= 100;
+    }
+
+    function isValidLayoutMode(mode) {
+      return mode in ['SMART_CROP', 'BLUR_FILL', 'SPLIT_SCREEN', 'STACKED_SPEAKER', 'CENTER_CROP'];
+    }
+
+    function isValidCaptionPreset(preset) {
+      return preset in ['KARAOKE', 'BOLD_HIGHLIGHT', 'CLEAN', 'MINIMAL'];
+    }
+
+    function isValidCaptionPosition(pos) {
+      return pos in ['BOTTOM_SAFE', 'MIDDLE', 'TOP_SAFE'];
+    }
+
+    function isValidExportPreset(preset) {
+      return preset in ['REELS', 'SHORTS', 'TIKTOK'];
+    }
+
+    function isValidProject(data, userId) {
+      return data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.sourceType in ['LOCAL_FILE', 'PUBLIC_URL'] &&
+        data.sourceUri is string && data.sourceUri.size() <= 1000 &&
+        data.sourceLabel is string && data.sourceLabel.size() <= 160 &&
+        data.rightsConfirmed is bool &&
+        data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 86400000 &&
+        data.width is int && data.width >= 0 && data.width <= 7680 &&
+        data.height is int && data.height >= 0 && data.height <= 7680 &&
+        data.fps is int && data.fps >= 0 && data.fps <= 240 &&
+        data.hasAudio is bool &&
+        data.targetMinSec is int && data.targetMinSec >= 5 && data.targetMinSec <= 180 &&
+        data.targetMaxSec is int && data.targetMaxSec >= data.targetMinSec && data.targetMaxSec <= 300 &&
+        data.languageCode in ['auto', 'en', 'hi', 'hinglish'] &&
+        data.transcriptText is string && data.transcriptText.size() <= 30000 &&
+        data.transcriptSegments is list && data.transcriptSegments.size() <= 250 &&
+        data.audioPeaks is list && data.audioPeaks.size() <= 120 &&
+        data.status in ['IMPORTED', 'ANALYZING', 'READY', 'ERROR'] &&
+        data.tags is list && data.tags.size() <= 10 &&
+        (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 32)) &&
+        data.favorite is bool;
+    }
+
+    function isValidClipCandidate(data, userId, projectId) {
+      return data.userId == userId &&
+        data.projectId == projectId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.hookText is string && data.hookText.size() <= 200 &&
+        data.whySelected is string && data.whySelected.size() <= 600 &&
+        data.startMs is int && data.startMs >= 0 &&
+        data.endMs is int && data.endMs > data.startMs &&
+        (data.confidence is float || data.confidence is int) &&
+        data.confidence >= 0 && data.confidence <= 1 &&
+        isValidScore(data.totalScore) &&
+        isValidScore(data.hookScore) &&
+        isValidScore(data.payoffScore) &&
+        isValidScore(data.audioClarityScore) &&
+        isValidScore(data.visualInterestScore) &&
+        isValidScore(data.emotionScore) &&
+        isValidScore(data.captionCropScore) &&
+        isValidScore(data.noveltyScore) &&
+        isValidLayoutMode(data.layoutMode) &&
+        (data.cropAnchorX is float || data.cropAnchorX is int) &&
+        data.cropAnchorX >= 0 && data.cropAnchorX <= 1 &&
+        isValidCaptionPreset(data.captionPreset) &&
+        isValidCaptionPosition(data.captionPosition) &&
+        data.captionFontSizeSp is int && data.captionFontSizeSp >= 12 && data.captionFontSizeSp <= 40 &&
+        data.maxCaptionLines is int && data.maxCaptionLines >= 1 && data.maxCaptionLines <= 3 &&
+        data.watermarkText is string && data.watermarkText.size() <= 40 &&
+        isValidExportPreset(data.exportPreset) &&
+        data.clipStatus in ['CANDIDATE', 'APPROVED', 'RENDERED', 'REJECTED'] &&
+        data.captions is list && data.captions.size() <= 150 &&
+        data.lastRenderedPath is string && data.lastRenderedPath.size() <= 500 &&
+        data.qaSummary is string && data.qaSummary.size() <= 300 &&
+        data.qaPassed is bool;
+    }
+
+    function isValidBrandPreset(data, userId) {
+      return data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        isValidLayoutMode(data.layoutMode) &&
+        isValidCaptionPreset(data.captionPreset) &&
+        isValidCaptionPosition(data.captionPosition) &&
+        data.captionFontSizeSp is int && data.captionFontSizeSp >= 12 && data.captionFontSizeSp <= 40 &&
+        data.maxCaptionLines is int && data.maxCaptionLines >= 1 && data.maxCaptionLines <= 3 &&
+        data.watermarkText is string && data.watermarkText.size() <= 40 &&
+        isValidExportPreset(data.exportPreset);
+    }
+
+    match /users/{userId} {
+      allow get, list, create, update, delete: if false;
+
+      match /projects/{projectId} {
+        allow get: if isOwner(userId) && isValidId(projectId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(projectId) &&
+          incoming().keys().hasAll([
+            'userId', 'title', 'sourceType', 'sourceUri', 'sourceLabel', 'rightsConfirmed',
+            'durationMs', 'width', 'height', 'fps', 'hasAudio',
+            'targetMinSec', 'targetMaxSec', 'languageCode',
+            'transcriptText', 'transcriptSegments', 'audioPeaks', 'status', 'tags', 'favorite',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'title', 'sourceType', 'sourceUri', 'sourceLabel', 'rightsConfirmed',
+            'durationMs', 'width', 'height', 'fps', 'hasAudio',
+            'targetMinSec', 'targetMaxSec', 'languageCode',
+            'transcriptText', 'transcriptSegments', 'audioPeaks', 'status', 'tags', 'favorite',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+          isValidProject(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(projectId) &&
+          isValidProject(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'targetMinSec', 'targetMaxSec', 'languageCode', 'tags', 'favorite', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'transcriptText', 'transcriptSegments', 'audioPeaks', 'status', 'durationMs',
+              'width', 'height', 'fps', 'hasAudio', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(projectId);
+
+        match /clips/{clipId} {
+          allow get: if isOwner(userId) && isValidId(projectId) && isValidId(clipId);
+          allow list: if isOwner(userId) && isValidId(projectId);
+
+          allow create: if isOwner(userId) &&
+            isValidId(projectId) &&
+            isValidId(clipId) &&
+            incoming().keys().hasAll([
+              'userId', 'projectId', 'title', 'hookText', 'whySelected',
+              'startMs', 'endMs', 'confidence',
+              'totalScore', 'hookScore', 'payoffScore', 'audioClarityScore',
+              'visualInterestScore', 'emotionScore', 'captionCropScore', 'noveltyScore',
+              'layoutMode', 'cropAnchorX', 'captionPreset', 'captionPosition',
+              'captionFontSizeSp', 'maxCaptionLines', 'watermarkText', 'exportPreset',
+              'clipStatus', 'captions', 'lastRenderedPath', 'qaSummary', 'qaPassed',
+              'createdAt', 'updatedAt'
+            ]) &&
+            incoming().keys().hasOnly([
+              'userId', 'projectId', 'title', 'hookText', 'whySelected',
+              'startMs', 'endMs', 'confidence',
+              'totalScore', 'hookScore', 'payoffScore', 'audioClarityScore',
+              'visualInterestScore', 'emotionScore', 'captionCropScore', 'noveltyScore',
+              'layoutMode', 'cropAnchorX', 'captionPreset', 'captionPosition',
+              'captionFontSizeSp', 'maxCaptionLines', 'watermarkText', 'exportPreset',
+              'clipStatus', 'captions', 'lastRenderedPath', 'qaSummary', 'qaPassed',
+              'createdAt', 'updatedAt'
+            ]) &&
+            incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+            incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+            isValidClipCandidate(incoming(), userId, projectId) &&
+            exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId));
+
+          allow update: if isOwner(userId) &&
+            isValidId(projectId) &&
+            isValidId(clipId) &&
+            isValidClipCandidate(incoming(), userId, projectId) &&
+            incoming().userId == existing().userId &&
+            incoming().projectId == existing().projectId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'hookText', 'startMs', 'endMs', 'layoutMode', 'cropAnchorX',
+                'captionPreset', 'captionPosition', 'captionFontSizeSp', 'maxCaptionLines',
+                'watermarkText', 'exportPreset', 'captions', 'clipStatus', 'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'clipStatus', 'lastRenderedPath', 'qaSummary', 'qaPassed', 'updatedAt'
+              ])
+            );
+
+          allow delete: if isOwner(userId) && isValidId(projectId) && isValidId(clipId);
+        }
+      }
+
+      match /presets/{presetId} {
+        allow get: if isOwner(userId) && isValidId(presetId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(presetId) &&
+          incoming().keys().hasAll([
+            'userId', 'name', 'layoutMode', 'captionPreset', 'captionPosition',
+            'captionFontSizeSp', 'maxCaptionLines', 'watermarkText', 'exportPreset',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'name', 'layoutMode', 'captionPreset', 'captionPosition',
+            'captionFontSizeSp', 'maxCaptionLines', 'watermarkText', 'exportPreset',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+          isValidBrandPreset(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(presetId) &&
+          isValidBrandPreset(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'layoutMode', 'captionPreset', 'captionPosition',
+            'captionFontSizeSp', 'maxCaptionLines', 'watermarkText', 'exportPreset', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(presetId);
+      }
+    }
+  }
+}

@@ -1,0 +1,220 @@
+name: Android CI - Build Nexora AI APK
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      build_variant:
+        description: "APK variant to build"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - debug
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build & Verify Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect Android project configuration
+        id: detect_config
+        run: |
+          set -euo pipefail
+          if [ ! -f "app/build.gradle.kts" ] || [ ! -f "settings.gradle.kts" ]; then
+            echo "::error::Native Android Gradle configuration not found."
+            exit 1
+          fi
+
+          APP_ID=$(grep -E 'applicationId\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          NAMESPACE=$(grep -E 'namespace\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          MIN_SDK=$(grep -E 'minSdk\s*=' app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]//g')
+          TARGET_SDK=$(grep -E 'targetSdk\s*=' app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]//g')
+          AGP_VERSION=$(grep -E '^agp\s*=' gradle/libs.versions.toml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          KOTLIN_VERSION=$(grep -E '^kotlin\s*=' gradle/libs.versions.toml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_NAME="${VERSION_NAME:-1.0}"
+
+          echo "app_id=${APP_ID}" >> "$GITHUB_OUTPUT"
+          echo "namespace=${NAMESPACE}" >> "$GITHUB_OUTPUT"
+          echo "min_sdk=${MIN_SDK}" >> "$GITHUB_OUTPUT"
+          echo "target_sdk=${TARGET_SDK}" >> "$GITHUB_OUTPUT"
+          echo "agp_version=${AGP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "kotlin_version=${KOTLIN_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+
+          echo "Detected Native Android project:"
+          echo "  Application ID : ${APP_ID}"
+          echo "  Namespace      : ${NAMESPACE}"
+          echo "  Min/Target SDK : ${MIN_SDK} / ${TARGET_SDK}"
+          echo "  AGP / Kotlin   : ${AGP_VERSION} / ${KOTLIN_VERSION}"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses and install SDK components
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDK_MANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDK_MANAGER" ]; then
+            yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDK_MANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" || true
+            "$SDK_MANAGER" "platforms;android-36.1" || true
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x gradlew
+
+      - name: Prepare ephemeral debug keystore for CI
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Configure optional secret files (Firebase config / .env)
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          ENV_FILE_CONTENT: ${{ secrets.ENV_FILE_CONTENT }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+            echo "Restored app/google-services.json from GitHub Secret."
+          elif [ ! -f app/google-services.json ]; then
+            echo "::warning::app/google-services.json not found; Firebase features require it or GOOGLE_SERVICES_JSON_BASE64 secret."
+          fi
+
+          if [ -n "$ENV_FILE_CONTENT" ]; then
+            printf '%s\n' "$ENV_FILE_CONTENT" > .env
+            echo "Generated .env from ENV_FILE_CONTENT secret."
+          elif [ -n "$GEMINI_API_KEY" ]; then
+            printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" > .env
+            echo "Generated .env with GEMINI_API_KEY secret."
+          fi
+
+      - name: Check signing secrets availability
+        id: signing_check
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "has_release_signing=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets detected. Signed Release APK will be built."
+          else
+            echo "has_release_signing=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not configured. Building Debug APK only."
+          fi
+
+      - name: Run unit tests and build checks
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Decode release keystore and build Signed Release APK
+        if: >-
+          steps.signing_check.outputs.has_release_signing == 'true' &&
+          (github.event_name != 'workflow_dispatch' || inputs.build_variant == 'all')
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_TMP="${{ runner.temp }}/release-upload-key.jks"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_TMP"
+          export KEYSTORE_PATH="$KEYSTORE_TMP"
+          ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Collect APK artifacts
+        id: collect_apks
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VERSION="${{ steps.detect_config.outputs.version_name }}"
+
+          DEBUG_APK=$(find app/build/outputs/apk/debug -maxdepth 2 -name "*.apk" | head -n 1 || true)
+          if [ -z "$DEBUG_APK" ] || [ ! -f "$DEBUG_APK" ]; then
+            echo "::error::Debug APK was not generated."
+            exit 1
+          fi
+          cp "$DEBUG_APK" "dist/NexoraAI-v${VERSION}-debug.apk"
+          echo "debug_apk=dist/NexoraAI-v${VERSION}-debug.apk" >> "$GITHUB_OUTPUT"
+
+          RELEASE_APK=$(find app/build/outputs/apk/release -maxdepth 2 -name "*.apk" | head -n 1 || true)
+          if [ -n "$RELEASE_APK" ] && [ -f "$RELEASE_APK" ]; then
+            cp "$RELEASE_APK" "dist/NexoraAI-v${VERSION}-release-signed.apk"
+            echo "release_apk=dist/NexoraAI-v${VERSION}-release-signed.apk" >> "$GITHUB_OUTPUT"
+          fi
+
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Write build summary
+        if: always()
+        run: |
+          {
+            echo "## Nexora AI Android Build Summary"
+            echo ""
+            echo "- **Application ID:** \`${{ steps.detect_config.outputs.app_id }}\`"
+            echo "- **Min / Target SDK:** \`${{ steps.detect_config.outputs.min_sdk }}\` / \`${{ steps.detect_config.outputs.target_sdk }}\`"
+            echo "- **AGP / Kotlin:** \`${{ steps.detect_config.outputs.agp_version }}\` / \`${{ steps.detect_config.outputs.kotlin_version }}\`"
+            echo "- **Release Signing Configured:** \`${{ steps.signing_check.outputs.has_release_signing }}\`"
+            if [ -d dist ]; then
+              echo ""
+              echo "### Generated Artifacts"
+              echo '```'
+              ls -lh dist/
+              cat dist/SHA256SUMS.txt || true
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexora-ai-apk-${{ github.run_number }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Clean up temporary signing files
+        if: always()
+        run: |
+          rm -f "${{ runner.temp }}/release-upload-key.jks" debug.keystore .env

@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Nexora AI</string>
+    <string name="studio_tagline">Creator-first AI clipping studio for 9:16 Reels, Shorts, and TikToks</string>
+    <string name="rights_reminder_title">Creator Rights Confirmation</string>
+    <string name="rights_reminder_body">Only import or clip videos you own or have explicit permission to repurpose.</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="sign_out">Sign out</string>
+    <string name="error_generic">Something went wrong. Please try again.</string>
+    <string name="error_no_rights">Confirm you own or have permission to clip this video first.</string>
+</resources>
